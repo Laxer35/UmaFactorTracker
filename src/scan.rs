@@ -302,6 +302,17 @@ unsafe fn install(get: GetApi) -> Option<()> {
     Some(())
 }
 
+pub fn seen_factors() -> Vec<String> {
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
+}
+
+/// Clears stale tallies so the next screen callback repopulates the panel.
+pub fn refresh() {
+    *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if let Some(pages) = PAGES.get() { pages.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = "Waiting for the next factor-screen update.".into();
+}
+
 pub fn init(get: GetApi) {
     let p = get(c"hachimi_get_base_dir".as_ptr());
     if !p.is_null() {
@@ -515,18 +526,15 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
 
     let value = match tally {
         Some(t) if enabled => {
-            let mut text = format!("White: {}   Targeted white: {}   All targets: {}",
-                t.white, t.white_targets, t.targets);
-            let names = |v: &[String]| if v.is_empty() { "-".to_string() } else { v.join("、") };
-            text.push_str(&format!("\n<color=#FF8C00>Priority: {}</color>", names(&t.priority_names)));
-            text.push_str(&format!("\n<color=#1DAA33>Normal: {}</color>", names(&t.normal_names)));
-            text
+            format!("White genes: {}   Targeted white: {}", t.white, t.white_targets)
         }
         _ => String::new(),
     };
 
     step("panel: set_supportRichText");
     set(panel, c"set_supportRichText", true);
+    // Compact count-only display; deliberately omit target-name lists.
+    set(panel, c"set_fontSize", 22i32);
     step("panel: set_raycastTarget");
     set(panel, c"set_raycastTarget", false);
     step("panel: set_resizeTextForBestFit");
@@ -549,7 +557,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_pivot");
     set(rect, c"set_pivot", Vec2 { x: 0.5, y });
     step("panel: set_sizeDelta");
-    set(rect, c"set_sizeDelta", Vec2 { x: 1000.0, y: 200.0 });
+    set(rect, c"set_sizeDelta", Vec2 { x: 680.0, y: 76.0 });
     step("panel: set_anchoredPosition");
     set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 320.0 } else { -40.0 } });
     step("panel: done");
