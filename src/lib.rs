@@ -2,6 +2,8 @@
 //! Settings UI and named target-list persistence. Factor scanning is not
 //! enabled until the JP IL2CPP screen/data model has been verified.
 
+mod discovery;
+
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     fs, mem,
@@ -131,6 +133,14 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.label)(ui, c"The toggle is ready, but factor scanning still needs game-screen integration.".as_ptr());
         (api.separator)(ui);
 
+        (api.heading)(ui, c"Developer".as_ptr());
+        if (api.button)(ui, c"Dump factor classes".as_ptr()) {
+            discovery::start();
+        }
+        let dump_status = cstr(&discovery::status());
+        (api.label)(ui, dump_status.as_ptr());
+        (api.separator)(ui);
+
         (api.heading)(ui, c"Target skills".as_ptr());
         (api.label)(ui, c"Enter a skill name exactly as shown in-game:".as_ptr());
         (api.text_edit)(ui, state.add_buf.as_mut_ptr(), state.add_buf.len());
@@ -226,11 +236,21 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
         let dir = Path::new(root.as_ref()).join("uma_factor_tracker_profiles");
         let _ = fs::create_dir_all(&dir);
         let _ = PROFILE_DIR.set(dir);
+        discovery::init(get, PathBuf::from(root.as_ref()));
     }
     let mut state = State::default();
     if let Some(cfg) = load_named("default") { state.config = cfg; }
     let _ = STATE.set(Mutex::new(state));
     let _ = WIN_ID.set(unsafe { (api.new_window_id)() });
+
+    unsafe {
+        (api.log)(3, c"UmaFactorTracker".as_ptr(), c"Settings UI initialized".as_ptr());
+        if !(api.register_menu)(c"Uma Factor Tracker".as_ptr(), Some(open_tracker), std::ptr::null_mut()) {
+            (api.log)(2, c"UmaFactorTracker".as_ptr(), c"Menu registration failed".as_ptr());
+        }
+    }
+    InitResult::Ok
+}window_id)() });
 
     unsafe {
         (api.log)(3, c"UmaFactorTracker".as_ptr(), c"Settings UI initialized".as_ptr());
