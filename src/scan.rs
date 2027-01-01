@@ -415,9 +415,10 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     let name = string(get_name(factor, std::ptr::null_mut()));
     let white = !flag(g.is_param) && !flag(g.is_proper) && !flag(g.is_chara);
 
+    // Checkmark display is independent of factor-count detection. Always
+    // track visible labels and determine whether each row is a configured target.
     let priority = {
         let state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.config.detection_enabled { return; }
         let wanted = key(&name);
         state.config.targets.iter().find(|t| key(&t.name) == wanted).map(|t| t.prioritised)
     };
