@@ -95,7 +95,7 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static PAGES: OnceLock<Mutex<HashMap<usize, Tally>>> = OnceLock::new();
 // Current visible factor-row labels and their unmodified text, keyed by Unity object address.
-static MARKS: Mutex<HashMap<usize, (usize, String, String)>> = Mutex::new(HashMap::new());
+static MARKS: OnceLock<Mutex<HashMap<usize, (usize, String, String)>>> = OnceLock::new();
 
 thread_local! { static CURRENT: RefCell<Tally> = RefCell::new(Tally::default()); }
 
@@ -463,7 +463,7 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(set_text);
     let shown = string(read(text, std::ptr::null_mut()));
     let original = {
-        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut marks = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         marks.entry(text as usize).or_insert_with(|| (text as usize, shown.clone(), name.clone())).1.clone()
     };
     if !lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks { return; }
