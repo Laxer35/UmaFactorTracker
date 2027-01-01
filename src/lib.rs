@@ -11,6 +11,7 @@ use std::{
     fs, mem,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::Instant,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,7 @@ struct State {
     target_type_index: i32,
     factor_page: usize,
     status: String,
+    last_position_toggle: Instant,
 }
 
 impl Default for State {
@@ -54,6 +56,7 @@ impl Default for State {
             target_type_index: 0,
             factor_page: 0,
             status: "Ready.".into(),
+            last_position_toggle: Instant::now() - std::time::Duration::from_secs(1),
         };
         put_text(&mut s.profile_buf, "default");
         s
@@ -135,13 +138,6 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         (api.heading)(ui, c"Detection".as_ptr());
-        if (api.button)(ui, c"Update UI".as_ptr()) {
-            // Apply the current target list and checkmark visibility to rows
-            // already on screen. This deliberately does not reload the skill catalogue.
-            scan::apply_marks(&state.config.targets, state.config.show_marks);
-            scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
-            state.status = "UI updated. Skill catalogue and detection cache were not reloaded.".into();
-        }
         if (api.checkbox)(ui, c"Enable factor detection".as_ptr(), &mut state.config.detection_enabled) {
             state.status = if state.config.detection_enabled {
                 "Detection enabled.".into()
