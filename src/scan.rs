@@ -54,6 +54,7 @@ struct Panel {
     get_game_object: usize,
     game_get_component: usize,
     add_component: usize,
+    game_object_find: usize,
 }
 
 #[derive(Default, Clone)]
@@ -87,6 +88,7 @@ static SHOWN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static BUTTON: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TEMPLATE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RESULT: Mutex<Option<Tally>> = Mutex::new(None);
+static ACTIVE: Mutex<Option<Tally>> = Mutex::new(None);
 static HOOKS: AtomicUsize = AtomicUsize::new(0);
 static ROWS: AtomicUsize = AtomicUsize::new(0);
 static LAST: Mutex<String> = Mutex::new(String::new());
@@ -226,6 +228,7 @@ unsafe fn find_panel(get: GetApi, resolve: unsafe extern "C" fn(*const c_char) -
         get_game_object: meta.find(component, "get_gameObject", &[]),
         game_get_component: if game_object.is_null() { 0 } else { meta.find(game_object, "GetComponent", &["System.Type"]) },
         add_component: if game_object.is_null() { 0 } else { meta.find(game_object, "AddComponent", &["System.Type"]) },
+        game_object_find: if game_object.is_null() { 0 } else { meta.find(game_object, "Find", &["System.String"]) },
     };
     let mut complete = true;
     for (value, name) in [(panel.data_field, "_scrollItemData"), (panel.info_field, "_factorSelectInfo"),
@@ -343,22 +346,26 @@ fn recount(tally: &mut Tally, targets: &[Target]) {
     }
 }
 
-/// Recalculate cached screen tallies against the latest target list without
-/// clearing results or hiding the currently displayed panel.
-pub fn refresh(targets: &[Target]) {
-    let summary = {
+/// Recalculate every cached tally and refresh the visible panel by looking it
+/// up by name. No stale Unity object pointer is retained between screens.
+pub fn refresh(targets: &[Target], panel_enabled_now: bool) {
+    {
         let mut result = RESULT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tally) = result.as_mut() {
-            recount(tally, targets);
-            Some(tally.summary())
-        } else { None }
-    };
+        if let Some(tally) = result.as_mut() { recount(tally, targets); }
+    }
     if let Some(pages) = PAGES.get() {
         for tally in pages.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
             recount(tally, targets);
         }
     }
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = summary.unwrap_or_else(|| "Tracker updated; waiting for the next factor-screen update.".into());
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tally) = active.as_mut() { recount(tally, targets); }
+    let fallback = RESULT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let display = active.clone().or(fallback);
+    let summary = display.as_ref().map(Tally::summary)
+        .unwrap_or_else(|| "No cached factor screen yet. Counts will appear after the next factor list is read.".into());
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = summary;
+    unsafe { refresh_visible_panel(display.as_ref(), panel_enabled_now); }
 }
 
 pub fn init(get: GetApi) {
@@ -494,7 +501,8 @@ unsafe extern "C" fn on_page(this: Ptr, method: Ptr) {
     let Some(g) = PANEL.get() else { return; };
     let info = field(field(this, g.data_field), g.info_field);
     let pages = PAGES.get_or_init(Default::default);
-    pages.lock().unwrap_or_else(|e| e.into_inner()).insert(info as usize, tally);
+    pages.lock().unwrap_or_else(|e| e.into_inner()).insert(info as usize, tally.clone());
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
     step("page: stored");
 }
 
@@ -504,7 +512,8 @@ unsafe extern "C" fn on_list(this: Ptr, method: Ptr) {
     if let Some(tally) = collect(&LIST, this, method) {
         step("result list: built");
         remember(Some(&tally));
-        *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
+        *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally.clone());
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
     }
 }
 
@@ -637,6 +646,25 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: done");
 }
 
+/// Refresh only an existing panel. GameObject.Find avoids retaining a Unity
+/// pointer after the screen is destroyed or replaced.
+unsafe fn refresh_visible_panel(tally: Option<&Tally>, enabled: bool) {
+    let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
+    if g.game_object_find == 0 || g.game_get_component == 0 { return; }
+    let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+    let game_object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+    if game_object.is_null() { return; }
+    let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
+    let panel = get_component(game_object, g.text_type as Ptr, std::ptr::null_mut());
+    if panel.is_null() { return; }
+    let value = match tally {
+        Some(t) if enabled => format!("Total white: {}   Target white: {}   Prioritised target white: {}", t.white, t.white_targets, t.priority_white_targets),
+        _ => String::new(),
+    };
+    set(panel, c"set_supportRichText", true);
+    set(panel, c"set_text", (h.string_new)(cstr(&value).as_ptr()));
+}
+
 fn page_tally(info: Ptr) -> Option<Tally> {
     PAGES.get().and_then(|m| {
         m.lock().unwrap_or_else(|e| e.into_inner()).get(&(info as usize)).cloned()
@@ -654,6 +682,7 @@ unsafe extern "C" fn on_index(this: Ptr, index: i32, data: Ptr, method: Ptr) {
     if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let tally = page_tally(field(data, g.info_field));
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = tally.clone();
     remember(tally.as_ref());
     show_panel(field(this, g.select_root_field), tally.as_ref());
 }
@@ -668,6 +697,8 @@ unsafe fn result_shown(slot: &AtomicPtr<c_void>, this: Ptr, method: Ptr) {
     if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let tally = RESULT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = tally.clone();
+    remember(tally.as_ref());
     show_panel(field(this, g.result_root_field), tally.as_ref());
 }
 
@@ -721,6 +752,7 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
         if a || b {
             state.config.targets.push(Target { name: name.clone(), prioritised: b });
             save_default(&state.config);
+            refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
         }
     }
 }
