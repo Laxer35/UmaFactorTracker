@@ -397,7 +397,7 @@ unsafe fn string(s: Ptr) -> String {
 
 /// Ignores spaces and the ○/◎ suffix so targets are easier to type.
 fn key(name: &str) -> String {
-    name.chars().filter(|c| !c.is_whitespace() && !matches!(c, '○' | '◎')).collect::<String>().to_lowercase()
+    name.chars().filter(|c| !c.is_whitespace() && !matches!(c, '○' | '◎' | '〇')).map(|c| if c == '〇' { '○' } else { c }).collect::<String>().to_lowercase()
 }
 
 unsafe fn mark(row: Ptr, factor: Ptr) {
