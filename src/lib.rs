@@ -250,13 +250,4 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
         }
     }
     InitResult::Ok
-}window_id)() });
-
-    unsafe {
-        (api.log)(3, c"UmaFactorTracker".as_ptr(), c"Settings UI initialized".as_ptr());
-        if !(api.register_menu)(c"Uma Factor Tracker".as_ptr(), Some(open_tracker), std::ptr::null_mut()) {
-            (api.log)(2, c"UmaFactorTracker".as_ptr(), c"Menu registration failed".as_ptr());
-        }
-    }
-    InitResult::Ok
 }
