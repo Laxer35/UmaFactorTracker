@@ -50,6 +50,10 @@ struct Panel {
     get_component: usize,
     set_name: usize,
     text_type: usize,
+    outline_type: usize,
+    get_game_object: usize,
+    game_get_component: usize,
+    add_component: usize,
 }
 
 #[derive(Default, Clone)]
@@ -182,6 +186,11 @@ unsafe fn find_panel(get: GetApi, resolve: unsafe extern "C" fn(*const c_char) -
     let object = unity(c"Object");
     let component = unity(c"Component");
     let transform = unity(c"Transform");
+    let game_object = unity(c"GameObject");
+    let ui_image = image(c"UnityEngine.UI.dll".as_ptr());
+    let outline_class = if ui_image.is_null() { std::ptr::null_mut() } else {
+        (h.get_class)(ui_image, c"UnityEngine.UI".as_ptr(), c"Outline".as_ptr())
+    };
     for (found, name) in [(page, "page class"), (select, "select class"), (result, "result class"),
         (text, "TextCommon"), (object, "Object"), (component, "Component"), (transform, "Transform")]
     {
@@ -210,6 +219,10 @@ unsafe fn find_panel(get: GetApi, resolve: unsafe extern "C" fn(*const c_char) -
         get_component: meta.find(component, "GetComponent", &["System.Type"]),
         set_name: meta.find(object, "set_name", &["System.String"]),
         text_type: if kind.is_null() { 0 } else { type_object(kind) as usize },
+        outline_type: if outline_class.is_null() { 0 } else { type_object(class_type(outline_class)) as usize },
+        get_game_object: meta.find(component, "get_gameObject", &[]),
+        game_get_component: if game_object.is_null() { 0 } else { meta.find(game_object, "GetComponent", &["System.Type"]) },
+        add_component: if game_object.is_null() { 0 } else { meta.find(game_object, "AddComponent", &["System.Type"]) },
     };
     let mut complete = true;
     for (value, name) in [(panel.data_field, "_scrollItemData"), (panel.info_field, "_factorSelectInfo"),
@@ -457,6 +470,10 @@ unsafe extern "C" fn on_list(this: Ptr, method: Ptr) {
 #[derive(Clone, Copy)]
 struct Vec2 { x: f32, y: f32 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Color { r: f32, g: f32, b: f32, a: f32 }
+
 const PANEL_NAME: &CStr = c"UmaFactorPanel";
 
 unsafe fn method(obj: Ptr, name: &CStr, args: i32) -> Ptr {
@@ -534,7 +551,22 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_supportRichText");
     set(panel, c"set_supportRichText", true);
     // Compact count-only display; deliberately omit target-name lists.
-    set(panel, c"set_fontSize", 22i32);
+    set(panel, c"set_fontSize", 18i32);
+    // Add Unity's standard UI Outline when the component API is available.
+    if g.outline_type != 0 && g.get_game_object != 0 && g.game_get_component != 0 && g.add_component != 0 {
+        let get_go: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.get_game_object);
+        let go = get_go(panel, std::ptr::null_mut());
+        if !go.is_null() {
+            let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
+            let add_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.add_component);
+            let mut outline = get_component(go, g.outline_type as Ptr, std::ptr::null_mut());
+            if outline.is_null() { outline = add_component(go, g.outline_type as Ptr, std::ptr::null_mut()); }
+            if !outline.is_null() {
+                set(outline, c"set_effectColor", Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 });
+                set(outline, c"set_effectDistance", Vec2 { x: 1.2, y: -1.2 });
+            }
+        }
+    }
     step("panel: set_raycastTarget");
     set(panel, c"set_raycastTarget", false);
     step("panel: set_resizeTextForBestFit");
@@ -557,7 +589,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_pivot");
     set(rect, c"set_pivot", Vec2 { x: 0.5, y });
     step("panel: set_sizeDelta");
-    set(rect, c"set_sizeDelta", Vec2 { x: 680.0, y: 76.0 });
+    set(rect, c"set_sizeDelta", Vec2 { x: 560.0, y: 54.0 });
     step("panel: set_anchoredPosition");
     set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 320.0 } else { -40.0 } });
     step("panel: done");
