@@ -25,10 +25,10 @@ struct Target { name: String, prioritised: bool }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct Config { detection_enabled: bool, targets: Vec<Target> }
+struct Config { detection_enabled: bool, targets: Vec<Target>, panel_bottom: bool, show_marks: bool, show_counts: bool }
 
 impl Default for Config {
-    fn default() -> Self { Self { detection_enabled: false, targets: Vec::new() } }
+    fn default() -> Self { Self { detection_enabled: false, targets: Vec::new(), panel_bottom: false, show_marks: true, show_counts: true } }
 }
 
 struct State {
@@ -194,7 +194,8 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         if (api.button)(ui, c"Load target list".as_ptr()) {
             let name = read_text(&state.profile_buf);
             if let Some(cfg) = load_named(&name) {
-                state.config = cfg;
+                // A target list replaces targets only, not the display settings.
+                state.config.targets = cfg.targets;
                 save_default(&state.config);
                 state.status = format!("Loaded '{name}'.");
             } else { state.status = "Could not load that list. Save it first or check its name.".into(); }
