@@ -29,21 +29,27 @@ struct Host {
     object_class: unsafe extern "C" fn(Ptr) -> Ptr,
 }
 
-#[derive(Default)]
 struct Game {
     name: usize,
     is_param: usize,
     is_proper: usize,
     is_chara: usize,
     name_field: usize,
+}
+
+/// Lookups used only by the on-screen panel; checkmarks work without them.
+struct Panel {
     data_field: usize,
     info_field: usize,
     model_field: usize,
     select_root_field: usize,
     result_root_field: usize,
     instantiate: usize,
+    instantiate_takes_bool: bool,
     find: usize,
     get_component: usize,
+    set_name: usize,
+    text_type: usize,
 }
 
 #[derive(Default, Clone)]
@@ -64,6 +70,8 @@ impl Tally {
 
 static HOST: OnceLock<Host> = OnceLock::new();
 static GAME: OnceLock<Game> = OnceLock::new();
+static PANEL: OnceLock<Panel> = OnceLock::new();
+static PROBLEMS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SETUP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PAGE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static LIST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -85,10 +93,125 @@ unsafe fn sym<T: Copy>(p: Ptr) -> Option<T> {
     if p.is_null() { None } else { Some(mem::transmute_copy(&p)) }
 }
 
+fn problem(what: impl Into<String>) {
+    PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()).push(what.into());
+}
+
+struct Meta {
+    methods: unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr,
+    parent: unsafe extern "C" fn(Ptr) -> Ptr,
+    method_name: unsafe extern "C" fn(Ptr) -> *const c_char,
+    param_count: unsafe extern "C" fn(Ptr) -> u32,
+    param: unsafe extern "C" fn(Ptr, u32) -> Ptr,
+    type_name: unsafe extern "C" fn(Ptr) -> *mut c_char,
+    free: unsafe extern "C" fn(Ptr),
+}
+
+impl Meta {
+    /// Finds a method by exact parameter type names. Returns its code address, or 0.
+    unsafe fn find(&self, mut class: Ptr, name: &str, params: &[&str]) -> usize {
+        while !class.is_null() {
+            let mut iter: Ptr = std::ptr::null_mut();
+            loop {
+                let m = (self.methods)(class, &mut iter);
+                if m.is_null() { break; }
+                let n = (self.method_name)(m);
+                if n.is_null() || CStr::from_ptr(n).to_bytes() != name.as_bytes() { continue; }
+                if (self.param_count)(m) as usize != params.len() { continue; }
+                let matches = params.iter().enumerate().all(|(i, wanted)| {
+                    let p = (self.type_name)((self.param)(m, i as u32));
+                    if p.is_null() { return false; }
+                    let same = CStr::from_ptr(p).to_bytes() == wanted.as_bytes();
+                    (self.free)(p.cast());
+                    same
+                });
+                // The first field of MethodInfo is the native code address.
+                if matches { return *(m as *const usize); }
+            }
+            class = (self.parent)(class);
+        }
+        0
+    }
+}
+
+unsafe fn find_panel(get: GetApi, resolve: unsafe extern "C" fn(*const c_char) -> Ptr) -> Option<()> {
+    let h = HOST.get()?;
+    let api = |n: &CStr| get(n.as_ptr());
+    let raw = |n: &CStr| resolve(n.as_ptr());
+    let image: unsafe extern "C" fn(*const c_char) -> *const c_void = sym(api(c"il2cpp_get_assembly_image"))?;
+    let nested: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr = sym(api(c"il2cpp_find_nested_class"))?;
+    let class_type: unsafe extern "C" fn(Ptr) -> Ptr = sym(raw(c"il2cpp_class_get_type"))?;
+    let type_object: unsafe extern "C" fn(Ptr) -> Ptr = sym(raw(c"il2cpp_type_get_object"))?;
+    let meta = Meta {
+        methods: sym(api(c"il2cpp_class_get_methods"))?,
+        parent: sym(raw(c"il2cpp_class_get_parent"))?,
+        method_name: sym(raw(c"il2cpp_method_get_name"))?,
+        param_count: sym(raw(c"il2cpp_method_get_param_count"))?,
+        param: sym(raw(c"il2cpp_method_get_param"))?,
+        type_name: sym(raw(c"il2cpp_type_get_name"))?,
+        free: sym(raw(c"il2cpp_free"))?,
+    };
+
+    let game = image(c"umamusume.dll".as_ptr());
+    let core = image(c"UnityEngine.CoreModule.dll".as_ptr());
+    if game.is_null() || core.is_null() { problem("game or Unity assembly"); return None; }
+    let class = |n: &CStr| (h.get_class)(game, c"Gallop".as_ptr(), n.as_ptr());
+    let unity = |n: &CStr| (h.get_class)(core, c"UnityEngine".as_ptr(), n.as_ptr());
+
+    let page = class(c"PartsSingleModeResultFactorListCarouselScrollItem");
+    let select = class(c"PartsSingleModeResultFactorSelect");
+    let result = class(c"PartsSingleModeResultFactor");
+    let text = class(c"TextCommon");
+    let object = unity(c"Object");
+    let component = unity(c"Component");
+    let transform = unity(c"Transform");
+    for (found, name) in [(page, "page class"), (select, "select class"), (result, "result class"),
+        (text, "TextCommon"), (object, "Object"), (component, "Component"), (transform, "Transform")]
+    {
+        if found.is_null() { problem(name); return None; }
+    }
+    let data = nested(page, c"ScrollItemData".as_ptr());
+    if data.is_null() { problem("ScrollItemData"); return None; }
+    let field = |k: Ptr, n: &CStr| (h.get_field)(k, n.as_ptr()) as usize;
+
+    let mut instantiate = meta.find(object, "Instantiate",
+        &["UnityEngine.Object", "UnityEngine.Transform", "System.Boolean"]);
+    let instantiate_takes_bool = instantiate != 0;
+    if instantiate == 0 {
+        instantiate = meta.find(object, "Instantiate", &["UnityEngine.Object", "UnityEngine.Transform"]);
+    }
+    let kind = class_type(text);
+    let panel = Panel {
+        data_field: field(page, c"_scrollItemData"),
+        info_field: field(data, c"_factorSelectInfo"),
+        model_field: field(select, c"_model"),
+        select_root_field: field(select, c"_contentRoot"),
+        result_root_field: field(result, c"_contentRoot"),
+        instantiate,
+        instantiate_takes_bool,
+        find: meta.find(transform, "Find", &["System.String"]),
+        get_component: meta.find(component, "GetComponent", &["System.Type"]),
+        set_name: meta.find(object, "set_name", &["System.String"]),
+        text_type: if kind.is_null() { 0 } else { type_object(kind) as usize },
+    };
+    let mut complete = true;
+    for (value, name) in [(panel.data_field, "_scrollItemData"), (panel.info_field, "_factorSelectInfo"),
+        (panel.model_field, "_model"), (panel.select_root_field, "select _contentRoot"),
+        (panel.result_root_field, "result _contentRoot"), (panel.instantiate, "Instantiate"),
+        (panel.find, "Transform.Find"), (panel.get_component, "GetComponent"),
+        (panel.set_name, "set_name"), (panel.text_type, "TextCommon type")]
+    {
+        if value == 0 { problem(name); complete = false; }
+    }
+    if complete { let _ = PANEL.set(panel); }
+    Some(())
+}
+
 unsafe fn install(get: GetApi) -> Option<()> {
     let api = |n: &CStr| get(n.as_ptr());
     let resolve: unsafe extern "C" fn(*const c_char) -> Ptr = sym(api(c"il2cpp_resolve_symbol"))?;
     let image: unsafe extern "C" fn(*const c_char) -> *const c_void = sym(api(c"il2cpp_get_assembly_image"))?;
+    let nested: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr = sym(api(c"il2cpp_find_nested_class"))?;
     let instance: unsafe extern "C" fn() -> *const c_void = sym(api(c"hachimi_instance"))?;
     let interceptor: unsafe extern "C" fn(*const c_void) -> *const c_void = sym(api(c"hachimi_get_interceptor"))?;
     let hook: unsafe extern "C" fn(*const c_void, Ptr, Ptr) -> Ptr = sym(api(c"interceptor_hook"))?;
@@ -106,83 +229,63 @@ unsafe fn install(get: GetApi) -> Option<()> {
     let h = HOST.get()?;
 
     let img = image(c"umamusume.dll".as_ptr());
-    if img.is_null() { return None; }
+    if img.is_null() { problem("umamusume.dll"); return None; }
     let class = |n: &CStr| (h.get_class)(img, c"Gallop".as_ptr(), n.as_ptr());
+    let method = |k: Ptr, n: &CStr, args: i32| {
+        if k.is_null() { std::ptr::null_mut() } else { (h.get_method_addr)(k, n.as_ptr(), args) }
+    };
     let row = class(c"PartsFactorListContent");
-    let page = class(c"PartsSingleModeResultFactorListCarouselScrollItem");
-    let list = class(c"PartsSingleModeResultFactorList");
-    let select = class(c"PartsSingleModeResultFactorSelect");
     let master = class(c"MasterSuccessionFactor");
-    if row.is_null() || page.is_null() || list.is_null() || select.is_null() || master.is_null() {
-        return None;
-    }
-    let find_nested: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr = sym(api(c"il2cpp_find_nested_class"))?;
-    let factor = find_nested(master, c"SuccessionFactor".as_ptr());
-    if factor.is_null() { return None; }
+    if row.is_null() || master.is_null() { problem("factor row or factor data class"); return None; }
+    let factor = nested(master, c"SuccessionFactor".as_ptr());
+    if factor.is_null() { problem("SuccessionFactor"); return None; }
 
-    let method = |k: Ptr, n: &CStr, args: i32| (h.get_method_addr)(k, n.as_ptr(), args);
-    let result = class(c"PartsSingleModeResultFactor");
-    let data_class = find_nested(page, c"ScrollItemData".as_ptr());
-    let core = image(c"UnityEngine.CoreModule.dll".as_ptr());
-    if result.is_null() || data_class.is_null() || core.is_null() { return None; }
-    let unity = |n: &CStr| (h.get_class)(core, c"UnityEngine".as_ptr(), n.as_ptr());
-    let object = unity(c"Object");
-    let component = unity(c"Component");
-    let transform = unity(c"Transform");
-    if object.is_null() || component.is_null() || transform.is_null() { return None; }
-    let overload: unsafe extern "C" fn(Ptr, *const c_char, *const u32, usize) -> Ptr =
-        sym(api(c"il2cpp_get_method_overload_addr"))?;
-    // Type codes: 0x12 class, 0x02 bool, 0x0e string.
-    let instantiate_args = [0x12u32, 0x12, 0x02];
-    let string_args = [0x0eu32];
-    let field_of = |k: Ptr, n: &CStr| (h.get_field)(k, n.as_ptr()) as usize;
     let game = Game {
         name: method(factor, c"DefaultNameOrUnique", 0) as usize,
         is_param: method(factor, c"IsParamFactor", 0) as usize,
         is_proper: method(factor, c"IsProperFactor", 0) as usize,
         is_chara: method(factor, c"IsCharaFactor", 0) as usize,
         name_field: (h.get_field)(row, c"_factorName".as_ptr()) as usize,
-        data_field: field_of(page, c"_scrollItemData"),
-        info_field: field_of(data_class, c"_factorSelectInfo"),
-        model_field: field_of(select, c"_model"),
-        select_root_field: field_of(select, c"_contentRoot"),
-        result_root_field: field_of(result, c"_contentRoot"),
-        instantiate: overload(object, c"Instantiate".as_ptr(), instantiate_args.as_ptr(), 3) as usize,
-        find: overload(transform, c"Find".as_ptr(), string_args.as_ptr(), 1) as usize,
-        get_component: overload(component, c"GetComponent".as_ptr(), string_args.as_ptr(), 1) as usize,
     };
-    if [game.name, game.is_param, game.is_proper, game.is_chara, game.name_field, game.data_field,
-        game.info_field, game.model_field, game.select_root_field, game.result_root_field,
-        game.instantiate, game.find, game.get_component].contains(&0)
-    {
+    if [game.name, game.is_param, game.is_proper, game.is_chara, game.name_field].contains(&0) {
+        problem("factor name or type lookup");
         return None;
     }
     let _ = GAME.set(game);
 
+    if find_panel(get, resolve).is_none() { problem("panel setup"); }
+
     let manager = interceptor(instance());
-    let add = |target: Ptr, replacement: Ptr, slot: &AtomicPtr<c_void>| {
-        if target.is_null() { return; }
-        let original = hook(manager, target, replacement);
-        if !original.is_null() {
+    let add = |name: &str, target: Ptr, replacement: Ptr, slot: &AtomicPtr<c_void>| {
+        let original = if target.is_null() {
+            std::ptr::null_mut()
+        } else {
+            hook(manager, target, replacement)
+        };
+        if original.is_null() {
+            problem(name);
+        } else {
             slot.store(original, Ordering::Release);
             HOOKS.fetch_add(1, Ordering::Relaxed);
         }
     };
-    add(method(row, c"SetupForResult", 4), on_setup as Setup as Ptr, &SETUP);
-    add(method(page, c"UpdateFactorList", 0), on_page as Plain as Ptr, &PAGE);
-    add(method(list, c"CreateFactorList", 0), on_list as Plain as Ptr, &LIST);
-    add(method(select, c"OnUpdateIndex", 2), on_index as Index as Ptr, &INDEX);
-    add(method(select, c"ShowScrollList", 0), on_select_shown as Plain as Ptr, &SELECT);
-    add(method(result, c"ShowFactorList", 0), on_result_list_shown as Plain as Ptr, &SHOWN);
-    add(method(result, c"ShowFactorSelectButton", 0), on_result_button_shown as Plain as Ptr, &BUTTON);
+    let page = class(c"PartsSingleModeResultFactorListCarouselScrollItem");
+    let list = class(c"PartsSingleModeResultFactorList");
+    let select = class(c"PartsSingleModeResultFactorSelect");
+    let result = class(c"PartsSingleModeResultFactor");
+    add("SetupForResult", method(row, c"SetupForResult", 4), on_setup as Setup as Ptr, &SETUP);
+    add("UpdateFactorList", method(page, c"UpdateFactorList", 0), on_page as Plain as Ptr, &PAGE);
+    add("CreateFactorList", method(list, c"CreateFactorList", 0), on_list as Plain as Ptr, &LIST);
+    add("OnUpdateIndex", method(select, c"OnUpdateIndex", 2), on_index as Index as Ptr, &INDEX);
+    add("ShowScrollList", method(select, c"ShowScrollList", 0), on_select_shown as Plain as Ptr, &SELECT);
+    add("ShowFactorList", method(result, c"ShowFactorList", 0), on_result_list_shown as Plain as Ptr, &SHOWN);
+    add("ShowFactorSelectButton", method(result, c"ShowFactorSelectButton", 0),
+        on_result_button_shown as Plain as Ptr, &BUTTON);
     Some(())
 }
 
 pub fn init(get: GetApi) {
-    if unsafe { install(get) }.is_none() {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) =
-            "Detection setup failed: a game class or Hachimi function was not found.".into();
-    }
+    if unsafe { install(get) }.is_none() { problem("detection setup"); }
 }
 
 unsafe fn string(s: Ptr) -> String {
@@ -284,7 +387,7 @@ unsafe fn collect(original: &AtomicPtr<c_void>, this: Ptr, method: Ptr) -> Optio
 /// One page of the reroll selection screen has been built.
 unsafe extern "C" fn on_page(this: Ptr, method: Ptr) {
     let Some(tally) = collect(&PAGE, this, method) else { return; };
-    let Some(g) = GAME.get() else { return; };
+    let Some(g) = PANEL.get() else { return; };
     let info = field(field(this, g.data_field), g.info_field);
     let pages = PAGES.get_or_init(Default::default);
     pages.lock().unwrap_or_else(|e| e.into_inner()).insert(info as usize, tally);
@@ -334,7 +437,7 @@ unsafe fn field(obj: Ptr, offset_field: usize) -> Ptr {
 
 /// Creates or updates our text panel under the given screen component.
 unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
-    let (Some(h), Some(g), Some(lock)) = (HOST.get(), GAME.get(), STATE.get()) else { return; };
+    let (Some(h), Some(g), Some(lock)) = (HOST.get(), PANEL.get(), STATE.get()) else { return; };
     let parent = get(root, c"get_transform");
     if parent.is_null() { return; }
     let (enabled, bottom) = {
@@ -348,13 +451,20 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     let mut panel: Ptr = std::ptr::null_mut();
     if !child.is_null() {
         let component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.get_component);
-        panel = component(child, (h.string_new)(c"TextCommon".as_ptr()), std::ptr::null_mut());
+        panel = component(child, g.text_type as Ptr, std::ptr::null_mut());
     } else {
         let template = TEMPLATE.load(Ordering::Acquire);
         if template.is_null() || tally.is_none() { return; }
-        let instantiate: unsafe extern "C" fn(Ptr, Ptr, bool, Ptr) -> Ptr = mem::transmute(g.instantiate);
-        panel = instantiate(template, parent, false, std::ptr::null_mut());
-        set(panel, c"set_name", (h.string_new)(PANEL_NAME.as_ptr()));
+        panel = if g.instantiate_takes_bool {
+            let f: unsafe extern "C" fn(Ptr, Ptr, bool, Ptr) -> Ptr = mem::transmute(g.instantiate);
+            f(template, parent, false, std::ptr::null_mut())
+        } else {
+            let f: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.instantiate);
+            f(template, parent, std::ptr::null_mut())
+        };
+        if panel.is_null() { return; }
+        let rename: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(g.set_name);
+        rename(panel, (h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
     }
     if panel.is_null() { return; }
 
@@ -399,7 +509,7 @@ unsafe extern "C" fn on_index(this: Ptr, index: i32, data: Ptr, method: Ptr) {
     if p.is_null() { return; }
     let original: Index = mem::transmute(p);
     original(this, index, data, method);
-    let Some(g) = GAME.get() else { return; };
+    let Some(g) = PANEL.get() else { return; };
     let tally = page_tally(field(data, g.info_field));
     remember(tally.as_ref());
     show_panel(field(this, g.select_root_field), tally.as_ref());
@@ -411,7 +521,7 @@ unsafe extern "C" fn on_select_shown(this: Ptr, method: Ptr) {
     if p.is_null() { return; }
     let original: Plain = mem::transmute(p);
     original(this, method);
-    let Some(g) = GAME.get() else { return; };
+    let Some(g) = PANEL.get() else { return; };
     let model = field(this, g.model_field);
     let tally = page_tally(get(model, c"get_CurrentFactorSelectInfo"));
     remember(tally.as_ref());
@@ -423,7 +533,7 @@ unsafe fn result_shown(slot: &AtomicPtr<c_void>, this: Ptr, method: Ptr) {
     if p.is_null() { return; }
     let original: Plain = mem::transmute(p);
     original(this, method);
-    let Some(g) = GAME.get() else { return; };
+    let Some(g) = PANEL.get() else { return; };
     let tally = RESULT.lock().unwrap_or_else(|e| e.into_inner()).clone();
     show_panel(field(this, g.result_root_field), tally.as_ref());
 }
@@ -440,6 +550,11 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
     (api.label)(ui, info.as_ptr());
     let last = cstr(&LAST.lock().unwrap_or_else(|e| e.into_inner()));
     (api.label)(ui, last.as_ptr());
+    let problems = PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()).join(", ");
+    if !problems.is_empty() {
+        let text = cstr(&format!("Not found: {problems}"));
+        (api.label)(ui, text.as_ptr());
+    }
 
     if (api.checkbox)(ui, c"Show checkmarks".as_ptr(), &mut state.config.show_marks) {
         save_default(&state.config);
