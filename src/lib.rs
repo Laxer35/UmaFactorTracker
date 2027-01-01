@@ -2,6 +2,7 @@
 //! Settings UI and named target-list persistence. Factor scanning is not
 //! enabled until the JP IL2CPP screen/data model has been verified.
 
+mod catalog;
 mod discovery;
 mod scan;
 
@@ -38,6 +39,7 @@ struct State {
     factor_search_buf: [c_char; 128],
     factor_index: i32,
     target_type_index: i32,
+    factor_page: usize,
     status: String,
 }
 
@@ -50,6 +52,7 @@ impl Default for State {
             factor_search_buf: [0; 128],
             factor_index: 0,
             target_type_index: 0,
+            factor_page: 0,
             status: "Ready.".into(),
         };
         put_text(&mut s.profile_buf, "default");
@@ -133,8 +136,12 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
     unsafe {
         (api.heading)(ui, c"Detection".as_ptr());
         if (api.button)(ui, c"Update tracker".as_ptr()) {
-            scan::refresh();
-            state.status = "Tracker refreshed. Detection settings are active; the panel redraws on the next factor-screen update.".into();
+            let catalog_result = catalog::reload();
+            scan::refresh(&state.config.targets);
+            state.status = match catalog_result {
+                Ok(count) => format!("Tracker updated. Re-read {count} skill names; cached counts retained and recalculated. Panel text refreshes on the next factor-screen update."),
+                Err(error) => format!("Tracker updated; cached counts retained. Skill catalogue: {error}"),
+            };
         }
         if (api.checkbox)(ui, c"Enable factor detection".as_ptr(), &mut state.config.detection_enabled) {
             state.status = if state.config.detection_enabled {
@@ -153,33 +160,64 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.separator)(ui);
 
         (api.heading)(ui, c"Target skills".as_ptr());
-        (api.label)(ui, c"Search and select a detected factor:".as_ptr());
-        let seen = scan::seen_factors();
-        let labels: Vec<CString> = seen.iter().map(|s| cstr(s)).collect();
-        let pointers: Vec<*const c_char> = labels.iter().map(|s| s.as_ptr()).collect();
-        if let Some(combo) = api.combo_menu {
-            if !pointers.is_empty() {
-                combo(ui, c"factor_target_picker".as_ptr(), &mut state.factor_index,
-                    pointers.as_ptr(), pointers.len(), state.factor_search_buf.as_mut_ptr(), state.factor_search_buf.len());
-            } else {
-                (api.label)(ui, c"No factors detected yet. Visit a factor screen first.".as_ptr());
-            }
-            let types = [c"Normal target".as_ptr(), c"Prioritised target".as_ptr()];
-            combo(ui, c"factor_target_type".as_ptr(), &mut state.target_type_index,
-                types.as_ptr(), types.len(), std::ptr::null_mut(), 0);
-            if (api.button)(ui, c"Add selected factor".as_ptr()) {
-                if let Some(name) = seen.get(state.factor_index.max(0) as usize) {
-                    if !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
-                        let prioritised = state.target_type_index == 1;
-                        state.config.targets.push(Target { name: name.clone(), prioritised });
-                        state.status = format!("Added '{name}'.");
-                        save_default(&state.config);
-                    } else { state.status = "That factor is already a target.".into(); }
-                }
-            }
-        } else {
-            (api.label)(ui, c"Searchable dropdown requires a newer Hachimi Edge API.".as_ptr());
+        (api.label)(ui, c"Search the skill catalogue:".as_ptr());
+        if (api.text_edit)(ui, state.factor_search_buf.as_mut_ptr(), state.factor_search_buf.len()) {
+            state.factor_page = 0;
+            state.factor_index = 0;
         }
+        let query = read_text(&state.factor_search_buf).to_lowercase();
+        let catalog = catalog::names();
+        let source = if catalog.is_empty() { scan::seen_factors() } else { catalog };
+        let filtered: Vec<String> = source.into_iter()
+            .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+            .collect();
+        const PAGE_SIZE: usize = 50;
+        let page_count = (filtered.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+        if page_count == 0 {
+            state.factor_page = 0;
+            state.factor_index = 0;
+            (api.label)(ui, c"No matching skill names found. Check the Hachimi translation catalogue.".as_ptr());
+        } else {
+            if state.factor_page >= page_count { state.factor_page = page_count - 1; }
+            let begin = state.factor_page * PAGE_SIZE;
+            let finish = (begin + PAGE_SIZE).min(filtered.len());
+            let page_items = &filtered[begin..finish];
+            if state.factor_index < 0 || state.factor_index as usize >= page_items.len() { state.factor_index = 0; }
+            let labels: Vec<CString> = page_items.iter().map(|s| cstr(s)).collect();
+            let pointers: Vec<*const c_char> = labels.iter().map(|s| s.as_ptr()).collect();
+            if let Some(combo) = api.combo_menu {
+                combo(ui, c"factor_target_picker".as_ptr(), &mut state.factor_index,
+                    pointers.as_ptr(), pointers.len(), std::ptr::null_mut(), 0);
+                let types = [c"Normal target".as_ptr(), c"Prioritised target".as_ptr()];
+                combo(ui, c"factor_target_type".as_ptr(), &mut state.target_type_index,
+                    types.as_ptr(), types.len(), std::ptr::null_mut(), 0);
+                let page_label = cstr(&format!("Page {} / {} — showing {}–{} of {}", state.factor_page + 1, page_count, begin + 1, finish, filtered.len()));
+                (api.label)(ui, page_label.as_ptr());
+                if (api.small_button)(ui, c"Previous page".as_ptr()) && state.factor_page > 0 {
+                    state.factor_page -= 1;
+                    state.factor_index = 0;
+                }
+                if (api.small_button)(ui, c"Next page".as_ptr()) && state.factor_page + 1 < page_count {
+                    state.factor_page += 1;
+                    state.factor_index = 0;
+                }
+                if (api.button)(ui, c"Add selected factor".as_ptr()) {
+                    if let Some(name) = page_items.get(state.factor_index.max(0) as usize) {
+                        if !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+                            let prioritised = state.target_type_index == 1;
+                            state.config.targets.push(Target { name: name.clone(), prioritised });
+                            state.status = format!("Added '{name}'.");
+                            save_default(&state.config);
+                            scan::refresh(&state.config.targets);
+                        } else { state.status = "That factor is already a target.".into(); }
+                    }
+                }
+            } else {
+                (api.label)(ui, c"Searchable dropdown requires a newer Hachimi Edge API.".as_ptr());
+            }
+        }
+        let catalogue_status = cstr(&catalog::status());
+        (api.label)(ui, catalogue_status.as_ptr());
 
         (api.separator)(ui);
         (api.label)(ui, c"Target list — prioritised entries are marked [P].".as_ptr());
@@ -199,11 +237,13 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         if priority_changed {
             state.status = "Priority changed.".into();
             save_default(&state.config);
+            scan::refresh(&state.config.targets);
         }
         if let Some(i) = remove {
             state.config.targets.remove(i);
             state.status = "Target removed.".into();
             save_default(&state.config);
+            scan::refresh(&state.config.targets);
         }
         (api.separator)(ui);
 
@@ -224,6 +264,7 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
                 // A target list replaces targets only, not the display settings.
                 state.config.targets = cfg.targets;
                 save_default(&state.config);
+                scan::refresh(&state.config.targets);
                 state.status = format!("Loaded '{name}'.");
             } else { state.status = "Could not load that list. Save it first or check its name.".into(); }
         }
@@ -263,10 +304,12 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
     let base = unsafe { (api.get_base_dir)() };
     if !base.is_null() {
         let root = unsafe { CStr::from_ptr(base) }.to_string_lossy();
-        let dir = Path::new(root.as_ref()).join("uma_factor_tracker_profiles");
+        let root_path = PathBuf::from(root.as_ref());
+        let dir = root_path.join("uma_factor_tracker_profiles");
         let _ = fs::create_dir_all(&dir);
         let _ = PROFILE_DIR.set(dir);
-        discovery::init(get, PathBuf::from(root.as_ref()));
+        catalog::init(root_path.clone());
+        discovery::init(get, root_path);
     }
     let mut state = State::default();
     if let Some(cfg) = load_named("default") { state.config = cfg; }
