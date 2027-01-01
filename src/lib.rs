@@ -137,7 +137,7 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.heading)(ui, c"Detection".as_ptr());
         if (api.button)(ui, c"Update tracker".as_ptr()) {
             let catalog_result = catalog::reload();
-            scan::refresh(&state.config.targets);
+            scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
             state.status = match catalog_result {
                 Ok(count) => format!("Tracker updated. Re-read {count} skill names; cached counts retained and recalculated. Panel text refreshes on the next factor-screen update."),
                 Err(error) => format!("Tracker updated; cached counts retained. Skill catalogue: {error}"),
@@ -208,7 +208,7 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
                             state.config.targets.push(Target { name: name.clone(), prioritised });
                             state.status = format!("Added '{name}'.");
                             save_default(&state.config);
-                            scan::refresh(&state.config.targets);
+                            scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
                         } else { state.status = "That factor is already a target.".into(); }
                     }
                 }
@@ -237,13 +237,13 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         if priority_changed {
             state.status = "Priority changed.".into();
             save_default(&state.config);
-            scan::refresh(&state.config.targets);
+            scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
         }
         if let Some(i) = remove {
             state.config.targets.remove(i);
             state.status = "Target removed.".into();
             save_default(&state.config);
-            scan::refresh(&state.config.targets);
+            scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
         }
         (api.separator)(ui);
 
@@ -264,7 +264,7 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
                 // A target list replaces targets only, not the display settings.
                 state.config.targets = cfg.targets;
                 save_default(&state.config);
-                scan::refresh(&state.config.targets);
+                scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
                 state.status = format!("Loaded '{name}'.");
             } else { state.status = "Could not load that list. Save it first or check its name.".into(); }
         }
