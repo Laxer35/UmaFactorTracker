@@ -35,6 +35,9 @@ struct State {
     config: Config,
     add_buf: [c_char; 128],
     profile_buf: [c_char; 64],
+    factor_search_buf: [c_char; 128],
+    factor_index: i32,
+    target_type_index: i32,
     status: String,
 }
 
@@ -44,6 +47,9 @@ impl Default for State {
             config: Config::default(),
             add_buf: [0; 128],
             profile_buf: [0; 64],
+            factor_search_buf: [0; 128],
+            factor_index: 0,
+            target_type_index: 0,
             status: "Ready.".into(),
         };
         put_text(&mut s.profile_buf, "default");
@@ -64,6 +70,7 @@ struct Api {
     small_button: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
     checkbox: unsafe extern "C" fn(*mut c_void, *const c_char, *mut bool) -> bool,
     text_edit: unsafe extern "C" fn(*mut c_void, *mut c_char, usize) -> bool,
+    combo_menu: Option<unsafe extern "C" fn(*mut c_void, *const c_char, *mut i32, *const *const c_char, usize, *mut c_char, usize) -> bool>,
     get_base_dir: unsafe extern "C" fn() -> *const c_char,
 }
 
@@ -125,6 +132,10 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         (api.heading)(ui, c"Detection".as_ptr());
+        if (api.button)(ui, c"Update tracker".as_ptr()) {
+            scan::refresh();
+            state.status = "Tracker refreshed. Detection settings are active; the panel redraws on the next factor-screen update.".into();
+        }
         if (api.checkbox)(ui, c"Enable factor detection".as_ptr(), &mut state.config.detection_enabled) {
             state.status = if state.config.detection_enabled {
                 "Detection enabled.".into()
@@ -142,16 +153,31 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.separator)(ui);
 
         (api.heading)(ui, c"Target skills".as_ptr());
-        (api.label)(ui, c"Enter a skill name exactly as shown in-game:".as_ptr());
-        (api.text_edit)(ui, state.add_buf.as_mut_ptr(), state.add_buf.len());
-        if (api.button)(ui, c"Add target skill".as_ptr()) {
-            let name = read_text(&state.add_buf);
-            if !name.is_empty() && !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
-                state.config.targets.push(Target { name, prioritised: false });
-                state.status = "Target added.".into();
-                state.add_buf.fill(0);
-                save_default(&state.config);
-            } else { state.status = "Enter a new, non-empty skill name.".into(); }
+        (api.label)(ui, c"Search and select a detected factor:".as_ptr());
+        let seen = scan::seen_factors();
+        let labels: Vec<CString> = seen.iter().map(|s| cstr(s)).collect();
+        let pointers: Vec<*const c_char> = labels.iter().map(|s| s.as_ptr()).collect();
+        if let Some(combo) = api.combo_menu {
+            if !pointers.is_empty() {
+                combo(ui, c"factor_target_picker".as_ptr(), &mut state.factor_index,
+                    pointers.as_ptr(), pointers.len(), state.factor_search_buf.as_mut_ptr(), state.factor_search_buf.len());
+            } else {
+                (api.label)(ui, c"No factors detected yet. Visit a factor screen first.".as_ptr());
+            }
+            let types = [c"Normal target".as_ptr(), c"Prioritised target".as_ptr()];
+            combo(ui, c"factor_target_type".as_ptr(), &mut state.target_type_index,
+                types.as_ptr(), types.len(), std::ptr::null_mut(), 0);
+            if (api.button)(ui, c"Add selected factor".as_ptr()) {
+                if let Some(name) = seen.get(state.factor_index.max(0) as usize) {
+                    if !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+                        state.config.targets.push(Target { name: name.clone(), prioritised: state.target_type_index == 1 });
+                        state.status = format!("Added '{name}'.");
+                        save_default(&state.config);
+                    } else { state.status = "That factor is already a target.".into(); }
+                }
+            }
+        } else {
+            (api.label)(ui, c"Searchable dropdown requires a newer Hachimi Edge API.".as_ptr());
         }
 
         (api.separator)(ui);
@@ -226,6 +252,7 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
             small_button: req!("gui_ui_small_button"),
             checkbox: req!("gui_ui_checkbox"),
             text_edit: req!("gui_ui_text_edit_singleline"),
+            combo_menu: lookup(get, c"gui_ui_combo_menu").ok(),
             get_base_dir: req!("hachimi_get_base_dir"),
         }
     };
