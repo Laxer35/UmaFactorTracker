@@ -205,7 +205,7 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
                     if let Some(name) = page_items.get(state.factor_index.max(0) as usize) {
                         if !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
                             let prioritised = state.target_type_index == 1;
-                            state.config.targets.push(Target { name: name.clone(), prioritised });
+                            state.config.targets.push(Target { name: name.to_string(), prioritised });
                             state.status = format!("Added '{name}'.");
                             save_default(&state.config);
                             scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
