@@ -76,7 +76,6 @@ static SETUP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PAGE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static LIST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static INDEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static SELECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SHOWN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static BUTTON: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TEMPLATE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -295,7 +294,8 @@ unsafe fn install(get: GetApi) -> Option<()> {
     add("UpdateFactorList", method(page, c"UpdateFactorList", 0), on_page as Plain as Ptr, &PAGE);
     add("CreateFactorList", method(list, c"CreateFactorList", 0), on_list as Plain as Ptr, &LIST);
     add("OnUpdateIndex", method(select, c"OnUpdateIndex", 2), on_index as Index as Ptr, &INDEX);
-    add("ShowScrollList", method(select, c"ShowScrollList", 0), on_select_shown as Plain as Ptr, &SELECT);
+    // Temporarily disabled: the crash log stops inside ShowScrollList original.
+    // Other hooks remain installed to isolate this one safely.
     add("ShowFactorList", method(result, c"ShowFactorList", 0), on_result_list_shown as Plain as Ptr, &SHOWN);
     add("ShowFactorSelectButton", method(result, c"ShowFactorSelectButton", 0),
         on_result_button_shown as Plain as Ptr, &BUTTON);
@@ -576,22 +576,6 @@ unsafe extern "C" fn on_index(this: Ptr, index: i32, data: Ptr, method: Ptr) {
     show_panel(field(this, g.select_root_field), tally.as_ref());
 }
 
-/// The reroll screen has just shown its first list.
-unsafe extern "C" fn on_select_shown(this: Ptr, method: Ptr) {
-    let p = SELECT.load(Ordering::Acquire);
-    if p.is_null() { return; }
-    let original: Plain = mem::transmute(p);
-    step("list shown: game code");
-    original(this, method);
-    step("list shown: done");
-    if !panel_enabled() { return; }
-    let Some(g) = PANEL.get() else { return; };
-    let model = field(this, g.model_field);
-    let tally = page_tally(get(model, c"get_CurrentFactorSelectInfo"));
-    remember(tally.as_ref());
-    show_panel(field(this, g.select_root_field), tally.as_ref());
-}
-
 unsafe fn result_shown(slot: &AtomicPtr<c_void>, this: Ptr, method: Ptr) {
     let p = slot.load(Ordering::Acquire);
     if p.is_null() { return; }
@@ -612,7 +596,7 @@ unsafe extern "C" fn on_result_button_shown(this: Ptr, method: Ptr) { result_sho
 pub unsafe fn draw(ui: Ptr, state: &mut State) {
     let Some(api) = API.get() else { return; };
     (api.heading)(ui, c"Results".as_ptr());
-    let info = cstr(&format!("Hooks installed: {}/7, factor rows read: {}",
+    let info = cstr(&format!("Hooks installed: {}/6, factor rows read: {}",
         HOOKS.load(Ordering::Relaxed), ROWS.load(Ordering::Relaxed)));
     (api.label)(ui, info.as_ptr());
     let last = cstr(&LAST.lock().unwrap_or_else(|e| e.into_inner()));
