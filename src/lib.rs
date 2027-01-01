@@ -135,13 +135,12 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
     unsafe {
         (api.heading)(ui, c"Detection".as_ptr());
-        if (api.button)(ui, c"Update tracker".as_ptr()) {
-            let catalog_result = catalog::reload();
+        if (api.button)(ui, c"Update UI".as_ptr()) {
+            // Apply the current target list and checkmark visibility to rows
+            // already on screen. This deliberately does not reload the skill catalogue.
+            scan::apply_marks(&state.config.targets, state.config.show_marks);
             scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
-            state.status = match catalog_result {
-                Ok(count) => format!("Tracker updated. Re-read {count} skill names; cached counts retained and recalculated. Panel text refreshes on the next factor-screen update."),
-                Err(error) => format!("Tracker updated; cached counts retained. Skill catalogue: {error}"),
-            };
+            state.status = "UI updated. Skill catalogue and detection cache were not reloaded.".into();
         }
         if (api.checkbox)(ui, c"Enable factor detection".as_ptr(), &mut state.config.detection_enabled) {
             state.status = if state.config.detection_enabled {
