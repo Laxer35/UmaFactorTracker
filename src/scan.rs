@@ -93,6 +93,24 @@ unsafe fn sym<T: Copy>(p: Ptr) -> Option<T> {
     if p.is_null() { None } else { Some(mem::transmute_copy(&p)) }
 }
 
+static LOG: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Written straight to disk, so the last line survives a game crash.
+fn step(what: &str) {
+    use std::io::Write;
+    let Some(path) = LOG.get() else { return; };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{what}");
+    }
+}
+
+fn panel_enabled() -> bool {
+    STATE.get().map_or(false, |lock| {
+        let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.config.detection_enabled && state.config.show_counts
+    })
+}
+
 fn problem(what: impl Into<String>) {
     PROBLEMS.lock().unwrap_or_else(|e| e.into_inner()).push(what.into());
 }
@@ -285,6 +303,20 @@ unsafe fn install(get: GetApi) -> Option<()> {
 }
 
 pub fn init(get: GetApi) {
+    let p = get(c"hachimi_get_base_dir".as_ptr());
+    if !p.is_null() {
+        let base_dir: unsafe extern "C" fn() -> *const c_char = unsafe { mem::transmute(p) };
+        let dir = unsafe { base_dir() };
+        if !dir.is_null() {
+            let dir = unsafe { CStr::from_ptr(dir) }.to_string_lossy().into_owned();
+            let path = std::path::Path::new(&dir).join("uma_factor_steps.txt");
+            if std::fs::metadata(&path).map_or(false, |m| m.len() > 100_000) {
+                let _ = std::fs::remove_file(&path);
+            }
+            let _ = LOG.set(path);
+        }
+    }
+    step("--- game started ---");
     if unsafe { install(get) }.is_none() { problem("detection setup"); }
 }
 
@@ -365,8 +397,11 @@ unsafe extern "C" fn on_setup(this: Ptr, factor: Ptr, info: Ptr, order: Ptr, cli
     let p = SETUP.load(Ordering::Acquire);
     if p.is_null() { return; }
     let original: Setup = mem::transmute(p);
+    step("row: game code");
     original(this, factor, info, order, click, method);
+    step("row: checkmark");
     mark(this, factor);
+    step("row: done");
 }
 
 fn remember(t: Option<&Tally>) {
@@ -386,16 +421,22 @@ unsafe fn collect(original: &AtomicPtr<c_void>, this: Ptr, method: Ptr) -> Optio
 
 /// One page of the reroll selection screen has been built.
 unsafe extern "C" fn on_page(this: Ptr, method: Ptr) {
+    step("page: game code");
     let Some(tally) = collect(&PAGE, this, method) else { return; };
+    step("page: built");
+    if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let info = field(field(this, g.data_field), g.info_field);
     let pages = PAGES.get_or_init(Default::default);
     pages.lock().unwrap_or_else(|e| e.into_inner()).insert(info as usize, tally);
+    step("page: stored");
 }
 
 /// The single result list has been built.
 unsafe extern "C" fn on_list(this: Ptr, method: Ptr) {
+    step("result list: game code");
     if let Some(tally) = collect(&LIST, this, method) {
+        step("result list: built");
         remember(Some(&tally));
         *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
     }
@@ -445,16 +486,19 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
         (state.config.detection_enabled && state.config.show_counts, state.config.panel_bottom)
     };
 
+    step("panel: find existing");
     // Look the panel up each time, so no pointer to a destroyed object is kept.
     let find: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.find);
     let child = find(parent, (h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
     let mut panel: Ptr = std::ptr::null_mut();
     if !child.is_null() {
         let component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.get_component);
+        step("panel: get text component");
         panel = component(child, g.text_type as Ptr, std::ptr::null_mut());
     } else {
         let template = TEMPLATE.load(Ordering::Acquire);
         if template.is_null() || tally.is_none() { return; }
+        step(if g.instantiate_takes_bool { "panel: copy label (3)" } else { "panel: copy label (2)" });
         panel = if g.instantiate_takes_bool {
             let f: unsafe extern "C" fn(Ptr, Ptr, bool, Ptr) -> Ptr = mem::transmute(g.instantiate);
             f(template, parent, false, std::ptr::null_mut())
@@ -463,6 +507,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
             f(template, parent, std::ptr::null_mut())
         };
         if panel.is_null() { return; }
+        step("panel: rename");
         let rename: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(g.set_name);
         rename(panel, (h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
     }
@@ -480,21 +525,34 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
         _ => String::new(),
     };
 
+    step("panel: set_supportRichText");
     set(panel, c"set_supportRichText", true);
+    step("panel: set_raycastTarget");
     set(panel, c"set_raycastTarget", false);
+    step("panel: set_resizeTextForBestFit");
     set(panel, c"set_resizeTextForBestFit", false);
+    step("panel: set_horizontalOverflow");
     set(panel, c"set_horizontalOverflow", 0i32); // wrap
+    step("panel: set_verticalOverflow");
     set(panel, c"set_verticalOverflow", 1i32); // overflow
+    step("panel: set_alignment");
     set(panel, c"set_alignment", if bottom { 7i32 } else { 1i32 });
+    step("panel: set_text");
     set(panel, c"set_text", (h.string_new)(cstr(&value).as_ptr()));
 
     let rect = get(panel, c"get_transform");
     let y = if bottom { 0.0 } else { 1.0 };
+    step("panel: set_anchorMin");
     set(rect, c"set_anchorMin", Vec2 { x: 0.5, y });
+    step("panel: set_anchorMax");
     set(rect, c"set_anchorMax", Vec2 { x: 0.5, y });
+    step("panel: set_pivot");
     set(rect, c"set_pivot", Vec2 { x: 0.5, y });
+    step("panel: set_sizeDelta");
     set(rect, c"set_sizeDelta", Vec2 { x: 1000.0, y: 200.0 });
+    step("panel: set_anchoredPosition");
     set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 320.0 } else { -40.0 } });
+    step("panel: done");
 }
 
 fn page_tally(info: Ptr) -> Option<Tally> {
@@ -508,7 +566,10 @@ unsafe extern "C" fn on_index(this: Ptr, index: i32, data: Ptr, method: Ptr) {
     let p = INDEX.load(Ordering::Acquire);
     if p.is_null() { return; }
     let original: Index = mem::transmute(p);
+    step("page change: game code");
     original(this, index, data, method);
+    step("page change: done");
+    if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let tally = page_tally(field(data, g.info_field));
     remember(tally.as_ref());
@@ -520,7 +581,10 @@ unsafe extern "C" fn on_select_shown(this: Ptr, method: Ptr) {
     let p = SELECT.load(Ordering::Acquire);
     if p.is_null() { return; }
     let original: Plain = mem::transmute(p);
+    step("list shown: game code");
     original(this, method);
+    step("list shown: done");
+    if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let model = field(this, g.model_field);
     let tally = page_tally(get(model, c"get_CurrentFactorSelectInfo"));
@@ -532,7 +596,10 @@ unsafe fn result_shown(slot: &AtomicPtr<c_void>, this: Ptr, method: Ptr) {
     let p = slot.load(Ordering::Acquire);
     if p.is_null() { return; }
     let original: Plain = mem::transmute(p);
+    step("result shown: game code");
     original(this, method);
+    step("result shown: done");
+    if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let tally = RESULT.lock().unwrap_or_else(|e| e.into_inner()).clone();
     show_panel(field(this, g.result_root_field), tally.as_ref());
@@ -559,11 +626,20 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
     if (api.checkbox)(ui, c"Show checkmarks".as_ptr(), &mut state.config.show_marks) {
         save_default(&state.config);
     }
-    if (api.checkbox)(ui, c"Show white count panel".as_ptr(), &mut state.config.show_counts) {
+    if (api.checkbox)(ui, c"Show white count panel (testing)".as_ptr(), &mut state.config.show_counts) {
+        if state.config.show_counts {
+            // Start a fresh log for this test.
+            if let Some(path) = LOG.get() { let _ = std::fs::remove_file(path); }
+        }
         save_default(&state.config);
     }
     if (api.checkbox)(ui, c"Show panel at the bottom".as_ptr(), &mut state.config.panel_bottom) {
         save_default(&state.config);
+    }
+
+    if let Some(path) = LOG.get() {
+        let text = cstr(&format!("Step log: {}", path.display()));
+        (api.label)(ui, text.as_ptr());
     }
 
     (api.heading)(ui, c"Add from seen factors".as_ptr());
