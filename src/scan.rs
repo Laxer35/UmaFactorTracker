@@ -494,7 +494,7 @@ fn remember(t: Option<&Tally>) {
 // This is a UI-only operation; it does not attempt to rescan or reload skills.
 pub fn apply_marks(targets: &[Target], enabled: bool) {
     let Some(h) = HOST.get() else { return; };
-    let marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let marks = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     for (text, original, factor_name) in marks.values() {
         if *text == 0 { continue; }
         let priority = targets.iter()
@@ -527,7 +527,7 @@ unsafe fn collect(original: &AtomicPtr<c_void>, this: Ptr, method: Ptr) -> Optio
     if p.is_null() { return None; }
     let f: Plain = mem::transmute(p);
     // A newly built list replaces the previous screen's row references.
-    MARKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).clear();
     CURRENT.with(|c| *c.borrow_mut() = Tally::default());
     f(this, method);
     Some(CURRENT.with(|c| c.borrow().clone()))
@@ -689,6 +689,43 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: done");
 }
 
+/// Show or hide the existing count panel without changing detection state.
+pub fn set_panel_visibility(visible: bool) {
+    let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
+    if g.game_object_find == 0 { return; }
+    unsafe {
+        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+        if object.is_null() { return; }
+        let class = (h.object_class)(object);
+        let set_active = (h.get_method_addr)(class, c"SetActive".as_ptr(), 1);
+        if !set_active.is_null() {
+            let call: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_active);
+            call(object, visible, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Move an existing count panel immediately; the next screen build uses the same setting.
+pub fn set_panel_position(bottom: bool) {
+    let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
+    if g.game_object_find == 0 || g.game_get_component == 0 { return; }
+    unsafe {
+        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+        if object.is_null() { return; }
+        let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
+        let panel = get_component(object, g.text_type as Ptr, std::ptr::null_mut());
+        if panel.is_null() { return; }
+        let rect = get(panel, c"get_transform");
+        let y = if bottom { 0.0 } else { 1.0 };
+        set(rect, c"set_anchorMin", Vec2 { x: 0.5, y });
+        set(rect, c"set_anchorMax", Vec2 { x: 0.5, y });
+        set(rect, c"set_pivot", Vec2 { x: 0.5, y });
+        set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 350.0 } else { -50.0 } });
+    }
+}
+
 /// Refresh only an existing panel. GameObject.Find avoids retaining a Unity
 /// pointer after the screen is destroyed or replaced.
 unsafe fn refresh_visible_panel(tally: Option<&Tally>, enabled: bool) {
@@ -768,16 +805,24 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
 
     if (api.checkbox)(ui, c"Show checkmarks".as_ptr(), &mut state.config.show_marks) {
         save_default(&state.config);
+        apply_marks(&state.config.targets, state.config.show_marks);
     }
-    if (api.checkbox)(ui, c"Show white count panel (testing)".as_ptr(), &mut state.config.show_counts) {
-        if state.config.show_counts {
-            // Start a fresh log for this test.
-            if let Some(path) = LOG.get() { let _ = std::fs::remove_file(path); }
-        }
+    if (api.checkbox)(ui, c"Show white count panel".as_ptr(), &mut state.config.show_counts) {
         save_default(&state.config);
+        set_panel_visibility(state.config.show_counts && state.config.detection_enabled);
     }
-    if (api.checkbox)(ui, c"Show panel at the bottom".as_ptr(), &mut state.config.panel_bottom) {
+    let position_label = cstr(if state.config.panel_bottom {
+        "Panel position: Bottom (switch to Top)"
+    } else {
+        "Panel position: Top (switch to Bottom)"
+    });
+    if (api.button)(ui, position_label.as_ptr())
+        && state.last_position_toggle.elapsed() >= std::time::Duration::from_secs(1)
+    {
+        state.config.panel_bottom = !state.config.panel_bottom;
+        state.last_position_toggle = std::time::Instant::now();
         save_default(&state.config);
+        set_panel_position(state.config.panel_bottom);
     }
 
     if let Some(path) = LOG.get() {
