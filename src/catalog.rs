@@ -15,7 +15,7 @@ static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
 
 const BUNDLED_NAMES: &str = include_str!("../skill_names.json");
 
-fn names_lock() -> &'static Mutex<Vec<String>> {
+fn contains_japanese(value: &str) -> bool {\n    value.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xff66..=0xff9d))\n}\n\nfn names_lock() -> &'static Mutex<Vec<String>> {
     NAMES.get_or_init(|| Mutex::new(Vec::new()))
 }
 fn status_lock() -> &'static Mutex<String> {
@@ -53,7 +53,7 @@ pub fn reload() -> Result<usize, String> {
                     if let Some(entries) = data.get("47").and_then(|v| v.as_object()) {
                         for value in entries.values().filter_map(|v| v.as_str()) {
                             let name = value.trim();
-                            if !name.is_empty() && names.insert(name.to_string()) {
+                            if !name.is_empty() && contains_japanese(name) && names.insert(name.to_string()) {
                                 local_count += 1;
                             }
                         }
@@ -83,7 +83,7 @@ pub fn reload() -> Result<usize, String> {
     let count = names.len();
     *names_lock().lock().unwrap_or_else(|e| e.into_inner()) = names;
     *status_lock().lock().unwrap_or_else(|e| e.into_inner()) = format!(
-        "Loaded {count} skill names from bundled UmaTL data{}.",
+        "Loaded {count} Japanese skill names from bundled catalogue{}.",
         if local_count > 0 { format!(" and {local_count} local Hachimi entries") } else { String::new() }
     );
     Ok(count)
