@@ -64,6 +64,8 @@ struct Tally {
     priority_white_targets: u32,
     priority_names: Vec<String>,
     normal_names: Vec<String>,
+    factor_names: Vec<String>,
+    white_factors: Vec<String>,
 }
 
 impl Tally {
@@ -320,11 +322,43 @@ pub fn seen_factors() -> Vec<String> {
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
 }
 
-/// Clears stale tallies so the next screen callback repopulates the panel.
-pub fn refresh() {
-    *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    if let Some(pages) = PAGES.get() { pages.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = "Waiting for the next factor-screen update.".into();
+fn recount(tally: &mut Tally, targets: &[Target]) {
+    tally.targets = 0;
+    tally.white_targets = 0;
+    tally.priority_white_targets = 0;
+    tally.priority_names.clear();
+    tally.normal_names.clear();
+    for name in &tally.factor_names {
+        if let Some(target) = targets.iter().find(|target| key(&target.name) == key(name)) {
+            tally.targets += 1;
+            if target.prioritised { tally.priority_names.push(name.clone()); }
+            else { tally.normal_names.push(name.clone()); }
+        }
+    }
+    for name in &tally.white_factors {
+        if let Some(target) = targets.iter().find(|target| key(&target.name) == key(name)) {
+            tally.white_targets += 1;
+            if target.prioritised { tally.priority_white_targets += 1; }
+        }
+    }
+}
+
+/// Recalculate cached screen tallies against the latest target list without
+/// clearing results or hiding the currently displayed panel.
+pub fn refresh(targets: &[Target]) {
+    let summary = {
+        let mut result = RESULT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tally) = result.as_mut() {
+            recount(tally, targets);
+            Some(tally.summary())
+        } else { None }
+    };
+    if let Some(pages) = PAGES.get() {
+        for tally in pages.lock().unwrap_or_else(|e| e.into_inner()).values_mut() {
+            recount(tally, targets);
+        }
+    }
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = summary.unwrap_or_else(|| "Tracker updated; waiting for the next factor-screen update.".into());
 }
 
 pub fn init(get: GetApi) {
@@ -387,7 +421,11 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     if !label.is_null() { TEMPLATE.store(label, Ordering::Release); }
     CURRENT.with(|c| {
         let mut t = c.borrow_mut();
-        if white { t.white += 1; }
+        if !name.is_empty() { t.factor_names.push(name.clone()); }
+        if white {
+            t.white += 1;
+            if !name.is_empty() { t.white_factors.push(name.clone()); }
+        }
         if let Some(p) = priority {
             t.targets += 1;
             if p { t.priority_names.push(name.clone()); } else { t.normal_names.push(name.clone()); }
