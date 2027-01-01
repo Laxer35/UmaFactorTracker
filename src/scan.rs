@@ -497,13 +497,15 @@ unsafe extern "C" fn on_page(this: Ptr, method: Ptr) {
     step("page: game code");
     let Some(tally) = collect(&PAGE, this, method) else { return; };
     step("page: built");
-    if !panel_enabled() { return; }
     let Some(g) = PANEL.get() else { return; };
     let info = field(field(this, g.data_field), g.info_field);
+    // Always cache the page, even when the optional count panel is hidden.
+    // Otherwise target edits have no reroll-page tally to recalculate.
     let pages = PAGES.get_or_init(Default::default);
     pages.lock().unwrap_or_else(|e| e.into_inner()).insert(info as usize, tally.clone());
-    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally);
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tally.clone());
     step("page: stored");
+    if !panel_enabled() { return; }
 }
 
 /// The single result list has been built.
