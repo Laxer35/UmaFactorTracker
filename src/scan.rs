@@ -459,8 +459,8 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     });
 
     let Some(priority) = priority else { return; };
-    if !lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks { return; }
     if label.is_null() { return; }
+    let show_marks = lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks;
     let class = (h.object_class)(label);
     let set_text = (h.get_method_addr)(class, c"set_text".as_ptr(), 1);
     let set_rich = (h.get_method_addr)(class, c"set_supportRichText".as_ptr(), 1);
@@ -471,7 +471,12 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     }
     let original = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
         .get(&(label as usize)).map(|entry| entry.1.clone()).unwrap_or_default();
-    let colour = if priority { "#FF8C00" } else { "#1DAA33" };
+    let colour = match (priority, show_marks) {
+        (true, true) => "#FF8C00FF",
+        (false, true) => "#1DAA33FF",
+        (true, false) => "#FF8C0000",
+        (false, false) => "#1DAA3300",
+    };
     let value = cstr(&format!("{original} <color={colour}>✔</color>"));
     let managed = (h.string_new)(value.as_ptr());
     if !managed.is_null() {
@@ -507,12 +512,18 @@ pub fn apply_marks(targets: &[Target], enabled: bool) {
         let priority = targets.iter()
             .find(|target| key(&target.name) == key(factor_name))
             .map(|target| target.prioritised);
-        let shown = match (enabled, priority) {
-            (true, Some(priority)) => {
-                let colour = if priority { "#FF8C00" } else { "#1DAA33" };
+        let shown = match priority {
+            Some(priority) => {
+                // Keep the checkmark in the label and change only its alpha.
+                let colour = match (priority, enabled) {
+                    (true, true) => "#FF8C00FF",
+                    (false, true) => "#1DAA33FF",
+                    (true, false) => "#FF8C0000",
+                    (false, false) => "#1DAA3300",
+                };
                 format!("{original} <color={colour}>✔</color>")
             }
-            _ => original.clone(),
+            None => original.clone(),
         };
         let value = cstr(&shown);
         let managed = unsafe { (h.string_new)(value.as_ptr()) };
