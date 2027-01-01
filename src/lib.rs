@@ -170,7 +170,8 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
             if (api.button)(ui, c"Add selected factor".as_ptr()) {
                 if let Some(name) = seen.get(state.factor_index.max(0) as usize) {
                     if !state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
-                        state.config.targets.push(Target { name: name.clone(), prioritised: state.target_type_index == 1 });
+                        let prioritised = state.target_type_index == 1;
+                        state.config.targets.push(Target { name: name.clone(), prioritised });
                         state.status = format!("Added '{name}'.");
                         save_default(&state.config);
                     } else { state.status = "That factor is already a target.".into(); }
