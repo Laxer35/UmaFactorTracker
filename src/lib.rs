@@ -25,10 +25,10 @@ struct Target { name: String, prioritised: bool }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct Config { detection_enabled: bool, targets: Vec<Target>, panel_bottom: bool, show_marks: bool, show_counts: bool }
+struct Config { detection_enabled: bool, targets: Vec<Target>, panel_bottom: bool, show_marks: bool, #[serde(rename = "panel_enabled_v2")] show_counts: bool }
 
 impl Default for Config {
-    fn default() -> Self { Self { detection_enabled: false, targets: Vec::new(), panel_bottom: false, show_marks: true, show_counts: true } }
+    fn default() -> Self { Self { detection_enabled: false, targets: Vec::new(), panel_bottom: false, show_marks: true, show_counts: false } }
 }
 
 struct State {
@@ -253,4 +253,4 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
         }
     }
     InitResult::Ok
-} 
+}
