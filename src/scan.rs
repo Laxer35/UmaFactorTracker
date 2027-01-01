@@ -640,12 +640,6 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
         rename(panel, (h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
     }
     if panel.is_null() { return; }
-    if g.get_game_object != 0 {
-        let get_go: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.get_game_object);
-        let go = get_go(panel, std::ptr::null_mut());
-        if !go.is_null() { PANEL_OBJECT.store(go, Ordering::Release); }
-    }
-
     let value = match tally {
         Some(t) if enabled => {
             format!("Total white: {}   Target white: {}   Prioritised target white: {}", t.white, t.white_targets, t.priority_white_targets)
@@ -703,19 +697,21 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
 /// Show or hide the existing count panel without changing detection state.
 pub fn set_panel_visibility(visible: bool) {
     let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
+    if g.game_object_find == 0 || g.game_get_component == 0 { return; }
     unsafe {
-        let mut object = PANEL_OBJECT.load(Ordering::Acquire);
-        if object.is_null() && g.game_object_find != 0 {
-            let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
-            object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
-            if !object.is_null() { PANEL_OBJECT.store(object, Ordering::Release); }
-        }
+        // Disable only the Text component, not its GameObject. This keeps the
+        // object discoverable while hidden, so it can always be shown again.
+        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
         if object.is_null() { return; }
-        let class = (h.object_class)(object);
-        let set_active = (h.get_method_addr)(class, c"SetActive".as_ptr(), 1);
-        if !set_active.is_null() {
-            let call: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_active);
-            call(object, visible, std::ptr::null_mut());
+        let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
+        let panel = get_component(object, g.text_type as Ptr, std::ptr::null_mut());
+        if panel.is_null() { return; }
+        let class = (h.object_class)(panel);
+        let set_enabled = (h.get_method_addr)(class, c"set_enabled".as_ptr(), 1);
+        if !set_enabled.is_null() {
+            let call: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_enabled);
+            call(panel, visible, std::ptr::null_mut());
         }
     }
 }
@@ -725,12 +721,9 @@ pub fn set_panel_position(bottom: bool) {
     let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
     if g.game_object_find == 0 || g.game_get_component == 0 { return; }
     unsafe {
-        let mut object = PANEL_OBJECT.load(Ordering::Acquire);
-        if object.is_null() {
-            let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
-            object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
-            if !object.is_null() { PANEL_OBJECT.store(object, Ordering::Release); }
-        }
+        // The panel GameObject stays active even when its Text component is hidden.
+        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
         if object.is_null() { return; }
         let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
         let panel = get_component(object, g.text_type as Ptr, std::ptr::null_mut());
