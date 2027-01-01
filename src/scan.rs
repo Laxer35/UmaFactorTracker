@@ -809,7 +809,7 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
     }
     if (api.checkbox)(ui, c"Show white count panel".as_ptr(), &mut state.config.show_counts) {
         save_default(&state.config);
-        set_panel_visibility(state.config.show_counts && state.config.detection_enabled);
+        set_panel_visibility(state.config.show_counts);
     }
     let position_label = cstr(if state.config.panel_bottom {
         "Panel position: Bottom (switch to Top)"
