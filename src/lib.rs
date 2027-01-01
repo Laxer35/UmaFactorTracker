@@ -3,6 +3,7 @@
 //! enabled until the JP IL2CPP screen/data model has been verified.
 
 mod discovery;
+mod scan;
 
 use std::{
     ffi::{c_char, c_void, CStr, CString},
@@ -43,7 +44,7 @@ impl Default for State {
             config: Config::default(),
             add_buf: [0; 128],
             profile_buf: [0; 64],
-            status: "Ready. Factor scanning is not connected yet.".into(),
+            status: "Ready.".into(),
         };
         put_text(&mut s.profile_buf, "default");
         s
@@ -126,11 +127,10 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.heading)(ui, c"Detection".as_ptr());
         if (api.checkbox)(ui, c"Enable factor detection".as_ptr(), &mut state.config.detection_enabled) {
             state.status = if state.config.detection_enabled {
-                "Detection is enabled in settings; screen scanning is not implemented yet.".into()
+                "Detection enabled.".into()
             } else { "Detection disabled.".into() };
             save_default(&state.config);
         }
-        (api.label)(ui, c"The toggle is ready, but factor scanning still needs game-screen integration.".as_ptr());
         (api.separator)(ui);
 
         (api.heading)(ui, c"Developer".as_ptr());
@@ -202,7 +202,8 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         (api.separator)(ui);
         let status = cstr(&state.status);
         (api.label)(ui, status.as_ptr());
-        (api.label)(ui, c"Factor counters and on-screen checkmarks are not active until scanning is implemented.".as_ptr());
+        (api.separator)(ui);
+        scan::draw(ui, &mut state);
     }
 }
 
@@ -241,6 +242,7 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
     let mut state = State::default();
     if let Some(cfg) = load_named("default") { state.config = cfg; }
     let _ = STATE.set(Mutex::new(state));
+    scan::init(get);
     let _ = WIN_ID.set(unsafe { (api.new_window_id)() });
 
     unsafe {
@@ -250,4 +252,4 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
         }
     }
     InitResult::Ok
-}
+} 
