@@ -15,7 +15,11 @@ static STATUS: OnceLock<Mutex<String>> = OnceLock::new();
 
 const BUNDLED_NAMES: &str = include_str!("../skill_names.json");
 
-fn contains_japanese(value: &str) -> bool {\n    value.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xff66..=0xff9d))\n}\n\nfn names_lock() -> &'static Mutex<Vec<String>> {
+fn contains_japanese(value: &str) -> bool {
+    value.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xff66..=0xff9d))
+}
+
+fn names_lock() -> &'static Mutex<Vec<String>> {
     NAMES.get_or_init(|| Mutex::new(Vec::new()))
 }
 fn status_lock() -> &'static Mutex<String> {
