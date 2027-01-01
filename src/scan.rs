@@ -94,6 +94,8 @@ static ROWS: AtomicUsize = AtomicUsize::new(0);
 static LAST: Mutex<String> = Mutex::new(String::new());
 static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static PAGES: OnceLock<Mutex<HashMap<usize, Tally>>> = OnceLock::new();
+// Current visible factor-row labels and their unmodified text, keyed by Unity object address.
+static MARKS: Mutex<HashMap<usize, (Ptr, String, String)>> = Mutex::new(HashMap::new());
 
 thread_local! { static CURRENT: RefCell<Tally> = RefCell::new(Tally::default()); }
 
@@ -459,9 +461,14 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     }
     let read: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(get_text);
     let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(set_text);
-    let colour = if priority { "#FF8C00" } else { "#1DAA33" };
     let shown = string(read(text, std::ptr::null_mut()));
-    let value = cstr(&format!("{shown} <color={colour}>✔</color>"));
+    let original = {
+        let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+        marks.entry(text as usize).or_insert_with(|| (text, shown.clone(), name.clone())).1.clone()
+    };
+    if !lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks { return; }
+    let colour = if priority { "#FF8C00" } else { "#1DAA33" };
+    let value = cstr(&format!("{original} <color={colour}>✔</color>"));
     let managed = (h.string_new)(value.as_ptr());
     if !managed.is_null() { write(text, managed, std::ptr::null_mut()); }
 }
@@ -483,10 +490,44 @@ fn remember(t: Option<&Tally>) {
     }
 }
 
+// Rewrites checkmarks on currently visible rows from their saved original labels.
+// This is a UI-only operation; it does not attempt to rescan or reload skills.
+pub fn apply_marks(targets: &[Target], enabled: bool) {
+    let (Some(h), Some(lock)) = (HOST.get(), STATE.get()) else { return; };
+    let marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    for (text, original, factor_name) in marks.values() {
+        if text.is_null() { continue; }
+        let priority = targets.iter()
+            .find(|target| key(&target.name) == key(factor_name))
+            .map(|target| target.prioritised);
+        let shown = match (enabled, priority) {
+            (true, Some(priority)) => {
+                let colour = if priority { "#FF8C00" } else { "#1DAA33" };
+                format!("{original} <color={colour}>✔</color>")
+            }
+            _ => original.clone(),
+        };
+        let value = cstr(&shown);
+        let managed = unsafe { (h.string_new)(value.as_ptr()) };
+        if !managed.is_null() {
+            let class = unsafe { (h.object_class)(*text) };
+            let set_text = unsafe { (h.get_method_addr)(class, c"set_text".as_ptr(), 1) };
+            if !set_text.is_null() {
+                let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = unsafe { mem::transmute(set_text) };
+                unsafe { write(*text, managed, std::ptr::null_mut()); }
+            }
+        }
+    }
+    drop(marks);
+    let _ = lock;
+}
+
 unsafe fn collect(original: &AtomicPtr<c_void>, this: Ptr, method: Ptr) -> Option<Tally> {
     let p = original.load(Ordering::Acquire);
     if p.is_null() { return None; }
     let f: Plain = mem::transmute(p);
+    // A newly built list replaces the previous screen's row references.
+    MARKS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     CURRENT.with(|c| *c.borrow_mut() = Tally::default());
     f(this, method);
     Some(CURRENT.with(|c| c.borrow().clone()))
@@ -604,7 +645,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_supportRichText");
     set(panel, c"set_supportRichText", true);
     // Compact count-only display; deliberately omit target-name lists.
-    set(panel, c"set_fontSize", 18i32);
+    set(panel, c"set_fontSize", 24i32);
     // Add Unity's standard UI Outline when the component API is available.
     if g.outline_type != 0 && g.get_game_object != 0 && g.game_get_component != 0 && g.add_component != 0 {
         let get_go: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.get_game_object);
@@ -642,9 +683,9 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_pivot");
     set(rect, c"set_pivot", Vec2 { x: 0.5, y });
     step("panel: set_sizeDelta");
-    set(rect, c"set_sizeDelta", Vec2 { x: 760.0, y: 54.0 });
+    set(rect, c"set_sizeDelta", Vec2 { x: 1040.0, y: 88.0 });
     step("panel: set_anchoredPosition");
-    set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 320.0 } else { -40.0 } });
+    set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 350.0 } else { -50.0 } });
     step("panel: done");
 }
 
@@ -664,6 +705,9 @@ unsafe fn refresh_visible_panel(tally: Option<&Tally>, enabled: bool) {
         _ => String::new(),
     };
     set(panel, c"set_supportRichText", true);
+    set(panel, c"set_fontSize", 24i32);
+    let rect = get(panel, c"get_transform");
+    set(rect, c"set_sizeDelta", Vec2 { x: 1040.0, y: 88.0 });
     set(panel, c"set_text", (h.string_new)(cstr(&value).as_ptr()));
 }
 
