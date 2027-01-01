@@ -118,7 +118,7 @@ fn step(what: &str) {
 fn panel_enabled() -> bool {
     STATE.get().map_or(false, |lock| {
         let state = lock.lock().unwrap_or_else(|e| e.into_inner());
-        state.config.detection_enabled && state.config.show_counts
+        state.config.show_counts
     })
 }
 
@@ -463,21 +463,11 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     let show_marks = lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks;
     let class = (h.object_class)(label);
     let set_text = (h.get_method_addr)(class, c"set_text".as_ptr(), 1);
-    let set_rich = (h.get_method_addr)(class, c"set_supportRichText".as_ptr(), 1);
     if set_text.is_null() { return; }
-    if !set_rich.is_null() {
-        let f: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_rich);
-        f(label, true, std::ptr::null_mut());
-    }
     let original = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
         .get(&(label as usize)).map(|entry| entry.1.clone()).unwrap_or_default();
-    let colour = match (priority, show_marks) {
-        (true, true) => "#FF8C00FF",
-        (false, true) => "#1DAA33FF",
-        (true, false) => "#FF8C0000",
-        (false, false) => "#1DAA3300",
-    };
-    let value = cstr(&format!("{original} <color={colour}>✔</color>"));
+    let marker = if !show_marks { "" } else if priority { " [PRIORITY TARGET]" } else { " [TARGET]" };
+    let value = cstr(&format!("{original}{marker}"));
     let managed = (h.string_new)(value.as_ptr());
     if !managed.is_null() {
         let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(set_text);
@@ -512,20 +502,12 @@ pub fn apply_marks(targets: &[Target], enabled: bool) {
         let priority = targets.iter()
             .find(|target| key(&target.name) == key(factor_name))
             .map(|target| target.prioritised);
-        let shown = match priority {
-            Some(priority) => {
-                // Keep the checkmark in the label and change only its alpha.
-                let colour = match (priority, enabled) {
-                    (true, true) => "#FF8C00FF",
-                    (false, true) => "#1DAA33FF",
-                    (true, false) => "#FF8C0000",
-                    (false, false) => "#1DAA3300",
-                };
-                format!("{original} <color={colour}>✔</color>")
-            }
-            None => original.clone(),
+        let marker = match priority {
+            Some(true) if enabled => " [PRIORITY TARGET]",
+            Some(false) if enabled => " [TARGET]",
+            _ => "",
         };
-        let value = cstr(&shown);
+        let value = cstr(&format!("{original}{marker}"));
         let managed = unsafe { (h.string_new)(value.as_ptr()) };
         if !managed.is_null() {
             let object = *text as Ptr;
@@ -690,6 +672,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     set(panel, c"set_alignment", if bottom { 7i32 } else { 1i32 });
     step("panel: set_text");
     set(panel, c"set_text", (h.string_new)(cstr(&value).as_ptr()));
+    set(panel, c"set_color", Color { r: 1.0, g: 1.0, b: 1.0, a: if enabled { 1.0 } else { 0.0 } });
 
     let rect = get(panel, c"get_transform");
     let y = if bottom { 0.0 } else { 1.0 };
@@ -719,12 +702,7 @@ pub fn set_panel_visibility(visible: bool) {
         let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
         let panel = get_component(object, g.text_type as Ptr, std::ptr::null_mut());
         if panel.is_null() { return; }
-        let class = (h.object_class)(panel);
-        let set_enabled = (h.get_method_addr)(class, c"set_enabled".as_ptr(), 1);
-        if !set_enabled.is_null() {
-            let call: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_enabled);
-            call(panel, visible, std::ptr::null_mut());
-        }
+        set(panel, c"set_color", Color { r: 1.0, g: 1.0, b: 1.0, a: if visible { 1.0 } else { 0.0 } });
     }
 }
 
@@ -769,6 +747,7 @@ unsafe fn refresh_visible_panel(tally: Option<&Tally>, enabled: bool) {
     let rect = get(panel, c"get_transform");
     set(rect, c"set_sizeDelta", Vec2 { x: 1040.0, y: 88.0 });
     set(panel, c"set_text", (h.string_new)(cstr(&value).as_ptr()));
+    set(panel, c"set_color", Color { r: 1.0, g: 1.0, b: 1.0, a: if enabled { 1.0 } else { 0.0 } });
 }
 
 fn page_tally(info: Ptr) -> Option<Tally> {
@@ -833,6 +812,9 @@ pub unsafe fn draw(ui: Ptr, state: &mut State) {
     if (api.checkbox)(ui, c"Show white count panel".as_ptr(), &mut state.config.show_counts) {
         save_default(&state.config);
         set_panel_visibility(state.config.show_counts);
+        let display = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            .or_else(|| RESULT.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        unsafe { refresh_visible_panel(display.as_ref(), state.config.show_counts); }
     }
     let position_label = cstr(if state.config.panel_bottom {
         "Panel position: Bottom (switch to Top)"
