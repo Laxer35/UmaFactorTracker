@@ -219,6 +219,32 @@ extern "C" fn draw_window(ui: *mut c_void, _: *mut c_void) {
         let catalogue_status = cstr(&catalog::status());
         (api.label)(ui, catalogue_status.as_ptr());
 
+        // Manual entry does not depend on the catalogue.
+        (api.separator)(ui);
+        (api.heading)(ui, c"Add skill manually".as_ptr());
+        (api.label)(ui, c"Enter the exact in-game skill name (Japanese is recommended):".as_ptr());
+        (api.text_edit)(ui, state.add_buf.as_mut_ptr(), state.add_buf.len());
+        let manual_types = [c"Normal target".as_ptr(), c"Prioritised target".as_ptr()];
+        if let Some(combo) = api.combo_menu {
+            combo(ui, c"manual_skill_target_type".as_ptr(), &mut state.target_type_index,
+                manual_types.as_ptr(), manual_types.len(), std::ptr::null_mut(), 0);
+        }
+        if (api.button)(ui, c"Add manual skill".as_ptr()) {
+            let name = read_text(&state.add_buf);
+            if name.is_empty() {
+                state.status = "Enter a skill name first.".into();
+            } else if state.config.targets.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+                state.status = "That skill is already in the target list.".into();
+            } else {
+                let prioritised = state.target_type_index == 1;
+                state.config.targets.push(Target { name: name.clone(), prioritised });
+                state.add_buf.fill(0);
+                save_default(&state.config);
+                scan::refresh(&state.config.targets, state.config.detection_enabled && state.config.show_counts);
+                state.status = format!("Added manual skill '{name}'.");
+            }
+        }
+
         (api.separator)(ui);
         (api.label)(ui, c"Target list — prioritised entries are marked [P].".as_ptr());
         let mut remove: Option<usize> = None;
