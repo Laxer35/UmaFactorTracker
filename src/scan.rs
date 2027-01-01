@@ -61,6 +61,7 @@ struct Tally {
     targets: u32,
     white: u32,
     white_targets: u32,
+    priority_white_targets: u32,
     priority_names: Vec<String>,
     normal_names: Vec<String>,
 }
@@ -390,7 +391,10 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
         if let Some(p) = priority {
             t.targets += 1;
             if p { t.priority_names.push(name.clone()); } else { t.normal_names.push(name.clone()); }
-            if white { t.white_targets += 1; }
+            if white {
+                t.white_targets += 1;
+                if p { t.priority_white_targets += 1; }
+            }
         }
     });
 
@@ -543,7 +547,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
 
     let value = match tally {
         Some(t) if enabled => {
-            format!("White genes: {}   Targeted white: {}", t.white, t.white_targets)
+            format!("Total white: {}   Target white: {}   Prioritised target white: {}", t.white, t.white_targets, t.priority_white_targets)
         }
         _ => String::new(),
     };
@@ -589,7 +593,7 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
     step("panel: set_pivot");
     set(rect, c"set_pivot", Vec2 { x: 0.5, y });
     step("panel: set_sizeDelta");
-    set(rect, c"set_sizeDelta", Vec2 { x: 560.0, y: 54.0 });
+    set(rect, c"set_sizeDelta", Vec2 { x: 760.0, y: 54.0 });
     step("panel: set_anchoredPosition");
     set(rect, c"set_anchoredPosition", Vec2 { x: 0.0, y: if bottom { 320.0 } else { -40.0 } });
     step("panel: done");
