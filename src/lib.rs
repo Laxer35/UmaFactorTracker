@@ -252,7 +252,7 @@ pub extern "C" fn hachimi_init_v3(get: GetApi, version: i32) -> InitResult {
             small_button: req!("gui_ui_small_button"),
             checkbox: req!("gui_ui_checkbox"),
             text_edit: req!("gui_ui_text_edit_singleline"),
-            combo_menu: lookup(get, c"gui_ui_combo_menu").ok(),
+            combo_menu: lookup(get, c"gui_ui_combo_menu"),
             get_base_dir: req!("hachimi_get_base_dir"),
         }
     };
