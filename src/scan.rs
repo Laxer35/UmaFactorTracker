@@ -87,6 +87,7 @@ static INDEX: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static SHOWN: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static BUTTON: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TEMPLATE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PANEL_OBJECT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RESULT: Mutex<Option<Tally>> = Mutex::new(None);
 static ACTIVE: Mutex<Option<Tally>> = Mutex::new(None);
 static HOOKS: AtomicUsize = AtomicUsize::new(0);
@@ -427,7 +428,18 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
     }
     // Any row's name label can serve as the style template for the panel.
     let label = field(row, g.name_field);
-    if !label.is_null() { TEMPLATE.store(label, Ordering::Release); }
+    if !label.is_null() {
+        TEMPLATE.store(label, Ordering::Release);
+        let class = (h.object_class)(label);
+        let get_text = (h.get_method_addr)(class, c"get_text".as_ptr(), 0);
+        let set_text = (h.get_method_addr)(class, c"set_text".as_ptr(), 1);
+        if !get_text.is_null() && !set_text.is_null() {
+            let read: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(get_text);
+            let shown = string(read(label, std::ptr::null_mut()));
+            MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+                .entry(label as usize).or_insert_with(|| (label as usize, shown, name.clone()));
+        }
+    }
     CURRENT.with(|c| {
         let mut t = c.borrow_mut();
         if !name.is_empty() { t.factor_names.push(name.clone()); }
@@ -447,30 +459,24 @@ unsafe fn mark(row: Ptr, factor: Ptr) {
 
     let Some(priority) = priority else { return; };
     if !lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks { return; }
-    let text = label;
-    if text.is_null() { return; }
-    let class = (h.object_class)(text);
-    let get_text = (h.get_method_addr)(class, c"get_text".as_ptr(), 0);
+    if label.is_null() { return; }
+    let class = (h.object_class)(label);
     let set_text = (h.get_method_addr)(class, c"set_text".as_ptr(), 1);
     let set_rich = (h.get_method_addr)(class, c"set_supportRichText".as_ptr(), 1);
-    if get_text.is_null() || set_text.is_null() { return; }
-
+    if set_text.is_null() { return; }
     if !set_rich.is_null() {
         let f: unsafe extern "C" fn(Ptr, bool, Ptr) = mem::transmute(set_rich);
-        f(text, true, std::ptr::null_mut());
+        f(label, true, std::ptr::null_mut());
     }
-    let read: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(get_text);
-    let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(set_text);
-    let shown = string(read(text, std::ptr::null_mut()));
-    let original = {
-        let mut marks = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-        marks.entry(text as usize).or_insert_with(|| (text as usize, shown.clone(), name.clone())).1.clone()
-    };
-    if !lock.lock().unwrap_or_else(|e| e.into_inner()).config.show_marks { return; }
+    let original = MARKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+        .get(&(label as usize)).map(|entry| entry.1.clone()).unwrap_or_default();
     let colour = if priority { "#FF8C00" } else { "#1DAA33" };
     let value = cstr(&format!("{original} <color={colour}>✔</color>"));
     let managed = (h.string_new)(value.as_ptr());
-    if !managed.is_null() { write(text, managed, std::ptr::null_mut()); }
+    if !managed.is_null() {
+        let write: unsafe extern "C" fn(Ptr, Ptr, Ptr) = mem::transmute(set_text);
+        write(label, managed, std::ptr::null_mut());
+    }
 }
 
 unsafe extern "C" fn on_setup(this: Ptr, factor: Ptr, info: Ptr, order: Ptr, click: Ptr, method: Ptr) {
@@ -634,6 +640,11 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
         rename(panel, (h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
     }
     if panel.is_null() { return; }
+    if g.get_game_object != 0 {
+        let get_go: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.get_game_object);
+        let go = get_go(panel, std::ptr::null_mut());
+        if !go.is_null() { PANEL_OBJECT.store(go, Ordering::Release); }
+    }
 
     let value = match tally {
         Some(t) if enabled => {
@@ -692,10 +703,13 @@ unsafe fn show_panel(root: Ptr, tally: Option<&Tally>) {
 /// Show or hide the existing count panel without changing detection state.
 pub fn set_panel_visibility(visible: bool) {
     let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
-    if g.game_object_find == 0 { return; }
     unsafe {
-        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
-        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+        let mut object = PANEL_OBJECT.load(Ordering::Acquire);
+        if object.is_null() && g.game_object_find != 0 {
+            let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+            object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+            if !object.is_null() { PANEL_OBJECT.store(object, Ordering::Release); }
+        }
         if object.is_null() { return; }
         let class = (h.object_class)(object);
         let set_active = (h.get_method_addr)(class, c"SetActive".as_ptr(), 1);
@@ -711,8 +725,12 @@ pub fn set_panel_position(bottom: bool) {
     let (Some(h), Some(g)) = (HOST.get(), PANEL.get()) else { return; };
     if g.game_object_find == 0 || g.game_get_component == 0 { return; }
     unsafe {
-        let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
-        let object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+        let mut object = PANEL_OBJECT.load(Ordering::Acquire);
+        if object.is_null() {
+            let find: unsafe extern "C" fn(Ptr, Ptr) -> Ptr = mem::transmute(g.game_object_find);
+            object = find((h.string_new)(PANEL_NAME.as_ptr()), std::ptr::null_mut());
+            if !object.is_null() { PANEL_OBJECT.store(object, Ordering::Release); }
+        }
         if object.is_null() { return; }
         let get_component: unsafe extern "C" fn(Ptr, Ptr, Ptr) -> Ptr = mem::transmute(g.game_get_component);
         let panel = get_component(object, g.text_type as Ptr, std::ptr::null_mut());
